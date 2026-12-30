@@ -1,0 +1,117 @@
+{
+  "activationEvents": [
+    "onView:museBridge.chat",
+    "onCommand:museBridge.setKey",
+    "onCommand:museBridge.sendSelection"
+  ],
+  "categories": [
+    "AI",
+    "Chat"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "museBridge.setKey",
+        "title": "Muse Bridge: Set Agent Key"
+      },
+      {
+        "command": "museBridge.clearKey",
+        "title": "Muse Bridge: Clear Agent Key"
+      },
+      {
+        "command": "museBridge.sendSelection",
+        "title": "Muse Bridge: Send Selection to Chat"
+      },
+      {
+        "command": "museBridge.newSession",
+        "title": "Muse Bridge: New Session"
+      },
+      {
+        "command": "museBridge.stop",
+        "title": "Muse Bridge: Stop Current Turn"
+      },
+      {
+        "command": "museBridge.testConnection",
+        "title": "Muse Bridge: Test Connection"
+      }
+    ],
+    "configuration": {
+      "properties": {
+        "museBridge.agent": {
+          "default": "claude",
+          "description": "Which agent on the bridge to talk to.",
+          "enum": [
+            "claude",
+            "codex",
+            "agy"
+          ],
+          "type": "string"
+        },
+        "museBridge.origin": {
+          "default": "",
+          "description": "Bridge server origin, e.g. https://bridge.example.com (http only allowed for localhost).",
+          "type": "string"
+        },
+        "museBridge.project": {
+          "default": "",
+          "description": "Optional bridge project id for new sessions (see projects.list; empty = server default).",
+          "type": "string"
+        }
+      },
+      "title": "Muse Bridge"
+    },
+    "keybindings": [
+      {
+        "command": "museBridge.sendSelection",
+        "key": "ctrl+alt+b",
+        "mac": "cmd+alt+b",
+        "when": "editorTextFocus && editorHasSelection"
+      }
+    ],
+    "menus": {
+      "editor/context": [
+        {
+          "command": "museBridge.sendSelection",
+          "group": "museBridge",
+          "when": "editorHasSelection"
+        }
+      ]
+    },
+    "views": {
+      "museBridge": [
+        {
+          "id": "museBridge.chat",
+          "name": "Chat",
+          "type": "webview"
+        }
+      ]
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "icon": "media/icon.svg",
+          "id": "museBridge",
+          "title": "Muse Bridge"
+        }
+      ]
+    }
+  },
+  "description": "Chat with Claude / Codex on your remote Muse Bridge server from VS Code. Sidebar chat, send selection, agent-key auth.",
+  "displayName": "Muse Bridge",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "license": "MIT",
+  "main": "./src/extension.js",
+  "name": "muse-bridge-vscode",
+  "publisher": "Alex-agent-muse",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Alex-agent-muse/muse-bridge-vscode.git"
+  },
+  "scripts": {
+    "lint": "node --check src/extension.js && node --check src/bridgeClient.js && node --check media/main.js",
+    "test": "node --test test/*.test.js"
+  },
+  "version": "0.1.0"
+}
