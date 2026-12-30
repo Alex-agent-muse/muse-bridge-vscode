@@ -50,12 +50,14 @@
         "museBridge.origin": {
           "default": "",
           "description": "Bridge server origin, e.g. https://bridge.example.com (http only allowed for localhost).",
-          "type": "string"
+          "type": "string",
+          "scope": "application"
         },
         "museBridge.project": {
           "default": "",
           "description": "Optional bridge project id for new sessions (see projects.list; empty = server default).",
-          "type": "string"
+          "type": "string",
+          "scope": "application"
         }
       },
       "title": "Muse Bridge"

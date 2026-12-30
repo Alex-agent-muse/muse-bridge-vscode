@@ -40,7 +40,7 @@ window.addEventListener('message', (e) => {
   const m = e.data || {};
   if (m.type === 'state') {
     document.getElementById('who').textContent =
-      'Muse Bridge' + (m.agent ? ' · ' + m.agent : '') + (m.sessionId ? ' · 会话 ' + m.sessionId.slice(0, 8) : '');
+      'Muse Bridge' + (m.agent ? ' · ' + m.agent : '') + (m.sessionId ? ' · 会话 ' + String(m.sessionId).slice(0, 8) : '');
     if (!m.hasKey || !m.origin) {
       msgs.replaceChildren();
       const el = add('notice', '还没配置。点下面按钮填 bridge 地址和 agent 密钥（设置 → Agent 接入 → 生成）。');

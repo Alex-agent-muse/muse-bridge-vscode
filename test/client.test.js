@@ -79,3 +79,29 @@ test('abort signal cancels the wait', async () => {
   ctl.abort();
   await assert.rejects(p, (e) => e.code === 'aborted');
 });
+
+test('timeout/abort cover the body-read phase (headers arrived, body stuck)', async () => {
+  const stuck = (url, init) => Promise.resolve({
+    status: 200,
+    text: () => new Promise((_, rej) => init.signal.addEventListener('abort', () => rej(new Error('aborted')))),
+  });
+  const c1 = createClient({ origin: 'https://b.example.com', key: 'k', fetchImpl: stuck });
+  await assert.rejects(c1.call('chat.wait', {}, { timeoutMs: 50 }), (e) => e.code === 'timeout');
+  const ctl = new AbortController();
+  const c2 = createClient({ origin: 'https://b.example.com', key: 'k', fetchImpl: stuck });
+  const p = c2.call('chat.wait', {}, { signal: ctl.signal, timeoutMs: 60000 });
+  setTimeout(() => ctl.abort(), 20);
+  await assert.rejects(p, (e) => e.code === 'aborted');
+});
+
+test('sendAndWait: chat.wait transient failure retries, then settles', async () => {
+  let waits = 0;
+  const c = createClient({ origin: 'https://b.example.com', key: 'k', fetchImpl: async (url) => {
+    if (url.endsWith('chat.send')) return okRes({ sessionId: 's', status: 'running' });
+    waits++;
+    if (waits === 1) throw new Error('socket reset');
+    return okRes({ sessionId: 's', status: 'done', reply: 'ok' });
+  } });
+  const r = await c.sendAndWait({ message: 'hi' });
+  assert.equal(r.status, 'done'); assert.equal(waits, 2);
+});

@@ -48,7 +48,9 @@ function createClient({ origin, key, fetchImpl, timeoutMs = 30000 } = {}) {
       if (opts.signal.aborted) { clearTimeout(timer); throw new BridgeError('aborted', '已取消等待'); }
       opts.signal.addEventListener('abort', onAbort, { once: true });
     }
-    let res;
+    // Timeout/abort must cover reading the body too: slow ops return 200 +
+    // keepalive whitespace first, so most of the wait is in res.text().
+    let res, text;
     try {
       res = await doFetch(`${base}/agent/v1/${encodeURIComponent(op)}`, {
         method: 'POST',
@@ -57,16 +59,15 @@ function createClient({ origin, key, fetchImpl, timeoutMs = 30000 } = {}) {
         signal: ctl.signal,
         redirect: 'error', // never follow a redirect with the key attached
       });
+      text = await res.text();
     } catch (e) {
       if (opts.signal && opts.signal.aborted) throw new BridgeError('aborted', '已取消等待');
-      if (ctl.signal.aborted) throw new BridgeError('timeout', `等 bridge 回应超时（${Math.round(waitMs / 1000)} 秒）`, '对话可能还在服务器上跑，稍后用同一会话继续等');
+      if (ctl.signal.aborted) throw new BridgeError('timeout', `等 bridge 回应超时（${Math.round(waitMs / 1000)} 秒）`, '对话可能还在服务器上跑，去 bridge 网页确认，稍后再继续等');
       throw new BridgeError('unavailable', `连不上 bridge：${(e && e.message) || e}`, '检查地址与网络');
     } finally {
       clearTimeout(timer);
       if (opts.signal) opts.signal.removeEventListener('abort', onAbort);
     }
-    let text;
-    try { text = await res.text(); } catch { text = ''; }
     let json = null;
     try { json = JSON.parse(text); } catch { /* keepalive whitespace is legal JSON padding; anything else is not JSON */ }
     if (!json || typeof json.ok !== 'boolean') {
@@ -108,9 +109,20 @@ function createClient({ origin, key, fetchImpl, timeoutMs = 30000 } = {}) {
         if (Date.now() > deadline) {
           return { ...data, sessionId: sid, status: 'running', note: '等太久了，先停在这里；对话还在服务器上跑' };
         }
-        data = await call('chat.wait',
-          { ...agentArg(agent), sessionId: sid, timeout: pollSeconds },
-          { signal, timeoutMs: (pollSeconds + 30) * 1000 });
+        // chat.wait is a read: a network blip shouldn't abandon the turn.
+        // Retry transient failures a few times (chat.send above never retries).
+        for (let attempt = 1; ; attempt++) {
+          try {
+            data = await call('chat.wait',
+              { ...agentArg(agent), sessionId: sid, timeout: pollSeconds },
+              { signal, timeoutMs: (pollSeconds + 30) * 1000 });
+            break;
+          } catch (e) {
+            const transient = e instanceof BridgeError && (e.code === 'unavailable' || e.code === 'timeout');
+            if (!transient || attempt >= 3 || (signal && signal.aborted)) throw e;
+            await new Promise((r) => setTimeout(r, 2000 * attempt));
+          }
+        }
         if (onEvent) onEvent({ type: 'progress', sessionId: sid, status: data.status, partial: data.partial, pending: data.pending });
       }
       return { ...data, sessionId: sid };

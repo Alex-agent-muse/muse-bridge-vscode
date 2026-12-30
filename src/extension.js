@@ -13,10 +13,19 @@ function config() {
   return { origin: c.get('origin') || '', agent: c.get('agent') || 'claude', project: c.get('project') || '' };
 }
 
+// The secret stores {key, origin} together: if the effective origin ever
+// differs from the one the key was saved for (e.g. a workspace setting),
+// refuse to send rather than leak the key + code to another host.
 async function getClient(context) {
-  const key = await context.secrets.get(KEY_SECRET);
-  if (!key) throw new BridgeError('unauthorized', '还没设置 agent 密钥', '运行命令「Muse Bridge: Set Agent Key」');
-  return createClient({ origin: config().origin, key });
+  const raw = await context.secrets.get(KEY_SECRET);
+  if (!raw) throw new BridgeError('unauthorized', '还没设置 agent 密钥', '运行命令「Muse Bridge: Set Agent Key」');
+  let key = raw, savedOrigin = null;
+  try { const j = JSON.parse(raw); if (j && j.key) { key = j.key; savedOrigin = j.origin || null; } } catch { /* plain key from an older build */ }
+  const client = createClient({ origin: config().origin, key });
+  if (savedOrigin && client.origin !== savedOrigin) {
+    throw new BridgeError('forbidden', `bridge 地址变了（密钥是给 ${savedOrigin} 的，现在是 ${client.origin}），拒绝发送`, '确认无误后重新运行「Muse Bridge: Set Agent Key」');
+  }
+  return client;
 }
 
 function errText(e) {
@@ -32,7 +41,7 @@ function selectionMessage(editor, prompt) {
   let text = doc.getText(sel);
   let truncated = false;
   if (text.length > MAX_SELECTION_CHARS) { text = text.slice(0, MAX_SELECTION_CHARS); truncated = true; }
-  const rel = vscode.workspace.asRelativePath(doc.uri, false);
+  const rel = vscode.workspace.asRelativePath(doc.uri, false).replace(/[\u0000-\u001f`]/g, ' ');
   const lines = sel.start.line === sel.end.line
     ? `第 ${sel.start.line + 1} 行`
     : `第 ${sel.start.line + 1}–${sel.end.line + 1} 行`;
@@ -47,9 +56,11 @@ class ChatProvider {
   constructor(context) {
     this.context = context;
     this.view = null;
-    this.sessionId = context.workspaceState.get('museBridge.sessionId') || null;
+    const saved = context.workspaceState.get('museBridge.sessionId');
+    this.sessionId = saved && typeof saved === 'object' && saved.agent === config().agent ? saved.id : null;
     this.sending = false;
     this.abort = null;
+    this.gen = 0; // bumped on send/newSession; stale callbacks check it
   }
 
   resolveWebviewView(view) {
@@ -62,7 +73,6 @@ class ChatProvider {
     view.webview.onDidReceiveMessage((msg) => this.onMessage(msg));
     view.onDidDispose(() => { if (this.abort) this.abort.abort(); this.view = null; });
     this.pushState();
-    if (this.sessionId) this.loadHistory().catch(() => {});
   }
 
   html(webview) {
@@ -105,6 +115,7 @@ class ChatProvider {
   }
 
   async newSession() {
+    this.gen++;
     if (this.abort) this.abort.abort();
     this.sessionId = null;
     await this.context.workspaceState.update('museBridge.sessionId', undefined);
@@ -113,20 +124,29 @@ class ChatProvider {
   }
 
   async stop() {
-    if (!this.sessionId) return;
+    if (!this.sessionId) { // first turn still in flight: at least stop waiting
+      if (this.abort) this.abort.abort();
+      this.post({ type: 'notice', text: '已停止等待（会话还没建起来，服务器上可能还在跑）' });
+      return;
+    }
     try {
       const client = await getClient(this.context);
       await client.stop(config().agent, this.sessionId);
       this.post({ type: 'notice', text: '已请求停止这一轮' });
-    } catch (e) { this.post({ type: 'error', text: errText(e) }); }
-    if (this.abort) this.abort.abort();
+      // Let the in-flight chat.wait settle so the final state lands in the panel.
+    } catch (e) {
+      this.post({ type: 'error', text: errText(e) });
+      if (this.abort) this.abort.abort();
+    }
   }
 
   // One send at a time: a second click while waiting must not double-send.
   async send(text) {
     const message = text.trim();
-    if (!message || this.sending) return;
+    if (!message) return;
+    if (this.sending) { this.post({ type: 'notice', text: '上一轮还没结束，这条没发。等它结束或先停止。' }); return; }
     this.sending = true;
+    const gen = ++this.gen;
     this.abort = new AbortController();
     this.post({ type: 'user', text: message });
     this.post({ type: 'busy', busy: true });
@@ -137,16 +157,18 @@ class ChatProvider {
         agent, message, sessionId: this.sessionId || undefined, project: project || undefined,
         signal: this.abort.signal,
         onEvent: (ev) => {
+          if (gen !== this.gen) return; // superseded by newSession / a newer send
           if (ev.sessionId && ev.sessionId !== this.sessionId) {
             this.sessionId = ev.sessionId;
-            this.context.workspaceState.update('museBridge.sessionId', ev.sessionId);
+            this.context.workspaceState.update('museBridge.sessionId', { id: ev.sessionId, agent });
           }
           if (ev.type === 'progress' && ev.partial) this.post({ type: 'partial', text: ev.partial });
         },
       });
+      if (gen !== this.gen) return;
       if (result.sessionId) {
         this.sessionId = result.sessionId;
-        await this.context.workspaceState.update('museBridge.sessionId', result.sessionId);
+        await this.context.workspaceState.update('museBridge.sessionId', { id: result.sessionId, agent });
       }
       if (result.status === 'done' || result.status === 'idle') {
         this.post({ type: 'assistant', text: result.reply || '（没有文字回复）' });
@@ -156,7 +178,7 @@ class ChatProvider {
       } else if (result.status === 'error') {
         this.post({ type: 'error', text: result.error || '这一轮出错了' });
       } else {
-        this.post({ type: 'notice', text: `状态：${result.status}${result.note ? '。' + result.note : ''}` });
+        this.post({ type: 'notice', text: `状态：${result.status || '未知'}${result.note ? '。' + result.note : ''}` });
         if (result.partial) this.post({ type: 'assistant', text: result.partial });
       }
     } catch (e) {
@@ -190,7 +212,8 @@ function activate(context) {
         validateInput: (v) => (v && v.trim().length >= 8 ? null : '密钥太短'),
       });
       if (!key) return;
-      await context.secrets.store(KEY_SECRET, key.trim());
+      const { normalizeOrigin } = require('./bridgeClient');
+      await context.secrets.store(KEY_SECRET, JSON.stringify({ key: key.trim(), origin: normalizeOrigin(config().origin) }));
       try {
         const client = await getClient(context);
         const me = await client.whoami();
